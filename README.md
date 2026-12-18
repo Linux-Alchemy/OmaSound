@@ -1,42 +1,40 @@
 # OmaSound
 
-An Omarchy audio control window for input/output EQ and saved profiles.
+A native Omarchy desktop audio window for output device control, 10-band equalizer profiles, and a live 80s hi-fi spectrum analyzer.
 
-**Current state:** Task 2.2 persistent fixture profile editor. Create, apply and edit EQ-only
-profiles with independent input/output settings and reversible drafts. Controls
-are synthetic and do not alter audio. Saved profiles and both committed EQ sides survive preview restart. Live EQ
-and final layout selection are still ahead.
+**Current state:** Native C++/Qt Quick fixture build ([ADR 0003](docs/decisions/0003-native-omarchy-app.md)). Floating `1200 × 800` window following the active Omarchy theme, Hyprland window rounding, and language live. Output controls, profiles, and the demo spectrum signal are synthetic fixtures — live audio is untouched. Atomic disk persistence and live PipeWire output EQ / FFT spectrum capture are next.
 
-## Try the fixture
+## Build, test, and run
 
-Use an existing Omarchy desktop session. See the [tested tool baseline](docs/development-baseline.md).
-No package installation is performed.
+Requires `base-devel`, `cmake`, `qt6-base`, `qt6-declarative`, `qt6-svg`, and `qt6-wayland` (all standard on Omarchy).
 
 ```sh
-./tools/preview --mode fixture --layout baseline
-./tools/check --scope foundation
-./tools/check --scope model
-./tools/preview --stop
+./bin/build
+./bin/test -V
+./build/omasound
 ```
 
-Preview stages `linux-alchemy.omasound-dev` under the user's Omarchy plugin
-directory and adds a temporary **EQ** bar entry. Clicking it opens one persistent
-1200 × 800 fixture window. Closing preserves fixture values; stopping unloads/removes the owned preview
-and its bar entry. Saved EQ and profiles remain in the private fixture store
-under `$XDG_STATE_HOME/omasound-fixture` (normally
-`~/.local/state/omasound-fixture`); unsaved drafts and physical fixture controls
-are not persisted. The stock audio control and
-shortcut remain in place. Preview ownership metadata stays in ignored `local/`.
+OmaSound is kept separate from the stock top-bar audio panel and hidden from `Super + Space` (`NoDisplay=true`) while in development. Do not run `cmake --install` unless you explicitly want a local binary installed.
 
-The check requires a running matching fixture, briefly closes/reopens it, and
-verifies manifest, strict Qt 6 lint, QML formatting, fixture logic, cleanup tests
-and host lifecycle. The model scope adds profile, storage, QML service and real-helper restart tests.
-Checks refuse a dirty editor; save or discard its draft first. Missing
-prerequisites are failures. `--part transitions` remains available for the narrower transition check.
+## Keyboard shortcuts
 
-Follow the [manual checks](docs/manual-checks.md) for lifecycle and profile acceptance.
-See [contracts](docs/contracts.md), [ADR 0001](docs/decisions/0001-host-boundary.md)
-and [contributing](CONTRIBUTING.md) for boundaries and workflow.
+| Key | Action |
+| --- | --- |
+| `Space` | Toggle equalizer on/off |
+| `P` | Toggle fixture demo spectrum signal |
+| `M` | Mute or unmute output |
+| `F` | Flatten all 10 bands |
+| `Up` / `Down` | Switch output profile |
+| `N` | Create a new custom profile |
+| `S` | Save changes (or Save as copy for built-in presets) |
+| `Esc` | Revert unsaved EQ changes / close dialogs |
+| `?` | Show or hide the shortcuts overlay |
+| `Q` | Quit (prompts if there are unsaved EQ changes) |
 
-Omarchy-derived patterns retain upstream [MIT licensing](LICENSE) and
-[attribution](THIRD_PARTY_NOTICES.md). Marketplace eligibility is not assessed.
+## Verification & docs
+
+- Lint QML: `/usr/lib/qt6/bin/qmllint --unqualified disable src/Main.qml`
+- Visual offscreen check: `omarchy agent look app --size 1200x800 --keys "Down P" -- ./build/omasound`
+- See [OUTLINE.md](OUTLINE.md), [ADR 0003](docs/decisions/0003-native-omarchy-app.md), [contracts](docs/contracts.md), [development baseline](docs/development-baseline.md), [manual checks](docs/manual-checks.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Omarchy app scaffolding (`Theme`, `Translator`, build/test scripts, and QML conventions) follows Omarchy's MIT-licensed desktop apps; see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

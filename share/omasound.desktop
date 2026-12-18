@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OmaSound
+Comment=Output equalizer and audio profiles for Omarchy
+Exec=omasound
+Icon=omasound
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+StartupWMClass=omasound
+NoDisplay=true

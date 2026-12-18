@@ -1,6 +1,6 @@
 # ADR 0001: Hosted fixture window and isolated development identity
 
-- **Status:** Accepted by Matt on 2026-11-15
+- **Status:** Superseded by [ADR 0003](0003-native-omarchy-app.md) on 2026-12-17 (originally accepted 2026-11-15 for the Quickshell plugin prototype)
 - **Date:** 2026-11-15
 
 ## Context

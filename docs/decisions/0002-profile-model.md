@@ -1,6 +1,6 @@
 # ADR 0002: Independent EQ profiles and reversible editing
 
-- **Status:** Model and Task 2.2 storage addendum accepted by Matt on 2026-11-16
+- **Status:** Partially superseded by [ADR 0003](0003-native-omarchy-app.md) on 2026-12-17 (originally accepted 2026-11-16). The 10-band schema, `±12 dB` range, `0.5 dB` UI step, EQ-only profiles, immutable factories, value-based dirty tracking, and reversible edit invariants remain in force; input-side scope and the Python fixture store are retired in favor of the output-only native C++/Qt Quick app.
 - **Date:** 2026-11-16
 
 ## Context

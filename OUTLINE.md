@@ -1,72 +1,60 @@
 # OmaSound — Outline
 
-> **Status:** agreed scope, outline drafted 2026-11-14 · **Next:** PLAN.md via project-builder  
-> **Build mode:** `orchestrated` — Matt designs and judges behaviour; agents implement.  
-> **Working notes:** `local/SCRATCH.md` and `local/NOTES.md` (private). OmaSound is a working name.
+> **Status:** revised agreed scope (ADR 0003, 2026-12-17) · **Next:** Phase 4 (atomic persistence) & Phase 5 (live PipeWire output EQ + FFT spectrum)
+> **Build mode:** `orchestrated` — Matt designs and judges behaviour; agents implement under `vitruvius`.
+> **Working notes:** `PLAN.md` and `local/` (private, Git-ignored). OmaSound is a working name.
 
 ## In one sentence
 
-An Omarchy audio control window for shaping input/output sound through saved equalizer profiles.
+A native Omarchy desktop audio window for shaping output sound through saved 10-band equalizer profiles, paired with a live retro hi-fi spectrum bar.
 
 ## The itch and first user
 
-Omarchy’s existing audio panel is functional for device selection and volume, but lacks the sound shaping Matt wants in that same control centre. Build for Matt’s machine first; prepare an Omarchy Plugin Marketplace release only after he is satisfied.
+Omarchy's built-in top-bar audio panel handles quick device switching and volume, but lacks the output sound shaping and classic hi-fi visual feedback Matt wants. Build for Matt's machines first as a clean, separate, on-demand tool; decide later whether to bind it to the bar/shortcut or package it for wider Omarchy release.
 
 ## Shape
 
-**Omarchy shell plugin**, forked/adapted from `omarchy.audio`, opening a persistent, movable window initially **1200 × 800**. Preserve the existing bar/shortcut access intent, including Super + Ctrl + A. The larger surface gives the controls room; the final arrangement remains undecided. Develop in a user-owned repository, preserving upstream attribution.
+**Native Omarchy C++/Qt Quick desktop app** (`omarchy-make-app` architecture: single binary via CMake, `QGuiApplication`, Material style, live `colors.toml` theme + Hyprland rounding, live Omarchy translations). Opens as a **floating `1200 × 800` window**, kept **separate from the stock top-bar audio panel** and **hidden from `Super + Space`** (`NoDisplay=true`) until Matt chooses how (or whether) to integrate it.
 
-## Smallest useful version
+## Smallest useful version (v1)
 
-- Existing input/output device selection, volume, mute and per-app volume controls.
-- Live input and output EQ, with **at most ten bands per side**; Music, Movies, Gaming and Podcast presets plus named custom profiles.
-- Create profile → name → independently check **Output settings** and/or **Input settings** → adjust included EQ → Save. Both boxes start unchecked; Save requires a name and at least one checked side.
-- Profiles contain EQ settings only; device selection, volume and mute stay outside profiles. Users select devices manually; active EQ carries over to the newly selected device.
-- Applying a profile changes only its included sides. Omitted sides retain their settings. Restore the effective last-selected input/output settings across restarts until the user changes them.
-- Editing is audible immediately. Save commits; Cancel restores pre-edit sound settings. Closing with unsaved changes offers **Save / Discard / Keep editing**.
-- Per-side **EQ on/off** and **Flat reset** controls are included; they do not change device volume or mute.
+- **Output-only audio controls:** manual output device selection, master volume, and mute.
+- **Live 10-band output EQ** (`31.25 Hz`–`16 kHz`, `±12 dB`, `0.5 dB` UI steps) with immutable built-in **Music**, **Movies**, **Gaming**, and **Podcast** presets plus named custom profiles.
+- **Profiles contain EQ settings only:** device selection, volume, and mute stay outside profiles. Switching devices manually carries the active EQ over; applying or reverting a profile never alters device, volume, or mute.
+- **Live reversible editing:** slider changes are audible immediately once live audio is connected; Save commits (in place for custom profiles, or Save As copy for immutable factory presets); Revert (`Esc`) restores pre-edit EQ; switching profiles or closing with unsaved edits offers **Save / Discard / Keep editing**.
+- **Per-side EQ on/off and Flat:** Bypass preserves the stored curve without erasing it; Flat zeroes all 10 gains without changing EQ on/off, volume, or mute.
+- **80s hi-fi / `cliamp`-style live output spectrum bar:** 30-band segmented LED analyzer with falling peak-hold caps directly above the EQ deck, active only when sound is playing and the window is open (zero idle polling).
+- **Persistent state:** saved custom profiles and effective output EQ survive restarts; first run starts neutral (flat and bypassed); corrupt storage fails visibly rather than silently resetting.
 
-This is the everyday audio-control replacement Matt intends to use, with a bounded EQ/profile feature set.
+## Explicitly not doing (v1)
 
-## Explicitly not doing
-
-- Effects beyond EQ, such as noise suppression, compression or reverb.
+- Effects beyond EQ (noise suppression, compression, limiter, reverb).
 - Automatic activity/app detection or profile switching.
-- Per-app EQ or custom routing; ordinary per-app volume remains available.
+- Per-app EQ or custom PipeWire routing UI.
+- Taking over the stock top-bar audio panel or `Super + Ctrl + A` before OmaSound is proven daily-ready.
 
 ## Later pile
 
-Additional effects and automation are deferred possibilities, not commitments. Marketplace publication follows personal acceptance; it does not enlarge v1 functionality.
+- Input / microphone EQ and dual-side profiles.
+- Per-app playback volume rows.
+- Optional top-bar integration, hotkey takeover, or replacing the stock audio panel.
+- Optional CLI control (`src/cli.cpp` pattern) and `omarchy-pkgs` publication after personal acceptance.
 
 ## Riskiest assumption
 
-An established processing engine can provide live input/output EQ while preserving reliable device switching, volume and mute. Validate that through a bounded trial on Matt’s devices before committing to the backend. EasyEffects, JamesDSP and PipeWire filters are candidates, not a selected dependency.
-
-## Source material
-
-| Source | Reuse or learn from | Avoid importing |
-| --- | --- | --- |
-| [Omarchy audio panel](https://github.com/omacom/omarchy/tree/quattro/shell/plugins/panels/audio) | Existing controls and integration | Popup layout constraints |
-| [EasyEffects](https://github.com/wwmm/easyeffects), [JamesDSP](https://github.com/Audio4Linux/JDSP4Linux) | EQ, presets, external control | Full effects-suite scope |
-| [PipeWire filters](https://docs.pipewire.org/page_module_filter_chain.html) | Existing audio processing | Unnecessary custom DSP |
+An established PipeWire-based processing path (PipeWire `module-filter-chain` or EasyEffects) can deliver live, smooth 10-band output EQ and a live monitor FFT feed while preserving reliable manual device switching, curve carry-over, volume, mute, and clean recovery. Validate through a bounded trial on Matt's machine before committing to the backend.
 
 ## Product principles
 
-1. **User choice persists:** no surprise device changes, profile changes or startup reset.
-2. **Editing is audible and reversible:** live preview must honour Save/Cancel and protect omitted sides.
-3. **Existing audio control stays dependable:** new EQ must preserve the useful device, volume and mute workflow.
-4. **Matt chooses the layout by using it:** implementation convenience does not settle the design.
+1. **User choice persists:** no surprise device changes, profile changes, or startup resets.
+2. **Editing is audible and reversible:** live preview honours Save, Revert, and dirty-navigation prompts without touching volume, mute, or device choice.
+3. **Feels natively Omarchy:** restrained two-pane layout, live theme and Hyprland corner matching, keyboard-first shortcuts (`?`), quiet when healthy, zero idle polling.
+4. **Matt judges by running it:** green tests are the floor; *venustas* and sound quality are accepted by hand.
 
-## Delivery model
+## Decisions tracked as ADRs
 
-Phase 0 is complete: repository/marketplace audits produced the installed **omarchy-plugin-review** skill. Use it alongside Omarchy guidance throughout the build. Deliver small runnable slices with recorded engineering checks and Matt’s hands-on approval before advancing or merging.
-
-## Decisions still requiring validation
-
-1. **Separate layout branch:** compare tabs, side-by-side and vertically stacked I/O using the same controls at 1200 × 800; Matt chooses before integration.
-2. **Backend:** prove live I/O processing, device changes and recovery.
-3. **Distribution:** resolve deliberate built-in replacement/restore behaviour against marketplace guidance, third-party host APIs and dependency setup.
-
-## Open questions for the plan
-
-Band frequencies/ranges; preset curves and Podcast intent; resize/geometry behaviour; abrupt-exit recovery for unsaved edits. EQ-only profile content and per-side on/off/Flat were confirmed during planning.
+- **[ADR 0001](docs/decisions/0001-host-boundary.md):** Historical Phase 1 Quickshell host boundary (superseded by ADR 0003).
+- **[ADR 0002](docs/decisions/0002-profile-model.md):** Accepted 10-band schema and EQ-only/reversible profile invariants (partially superseded by ADR 0003).
+- **[ADR 0003](docs/decisions/0003-native-omarchy-app.md):** Native Omarchy C++/Qt Quick app pivot, floating `1200 × 800` window, output-only v1, separate/hidden lifecycle, and live spectrum visualizer.
+- **ADR 0004 (upcoming):** Output EQ engine, PipeWire integration, headroom policy, and live FFT spectrum tap.
+- **ADR 0005 (upcoming):** Tuned output factory presets (`Music`, `Movies`, `Gaming`, `Podcast`).
