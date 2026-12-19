@@ -6,6 +6,8 @@
 #include <QVariantList>
 #include <QVector>
 
+#include "state_store.h"
+
 // Output-only fixture backend for the Omarchy app UI spike.
 // Keeps device/volume/mute strictly independent of EQ profiles, preserves
 // ADR 0002's 10-band output schema (±12 dB, 0.5 dB steps), and tracks dirty
@@ -29,6 +31,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool activeProfileFactory READ activeProfileFactory NOTIFY profilesChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY eqChanged)
     Q_PROPERTY(QString saveError READ saveError NOTIFY saveErrorChanged)
+    Q_PROPERTY(QString storageError READ storageError NOTIFY storageErrorChanged)
+    Q_PROPERTY(bool storageBlocked READ storageBlocked NOTIFY storageErrorChanged)
     Q_PROPERTY(bool hasPendingAction READ hasPendingAction NOTIFY pendingChanged)
 
     Q_PROPERTY(bool signalActive READ signalActive NOTIFY signalChanged)
@@ -41,7 +45,7 @@ public:
     static constexpr double kMinGain = -12.0;
     static constexpr double kMaxGain = 12.0;
 
-    explicit Backend(QObject *parent = nullptr);
+    explicit Backend(const QString &stateFilePath = {}, QObject *parent = nullptr);
 
     QStringList devices() const { return m_devices; }
     int deviceIndex() const { return m_deviceIndex; }
@@ -59,6 +63,8 @@ public:
     bool activeProfileFactory() const;
     bool dirty() const;
     QString saveError() const { return m_saveError; }
+    QString storageError() const { return m_storageError; }
+    bool storageBlocked() const { return m_storageBlocked; }
     bool hasPendingAction() const { return m_pendingKind != PendingKind::None; }
 
     bool signalActive() const { return m_signalActive; }
@@ -85,6 +91,8 @@ public:
     Q_INVOKABLE void revertChanges();
     Q_INVOKABLE void resolvePending(const QString &choice);
     Q_INVOKABLE void clearSaveError();
+    Q_INVOKABLE void clearStorageError();
+    Q_INVOKABLE void retryLoad();
     Q_INVOKABLE void toggleSignal();
     Q_INVOKABLE void setSignalActive(bool active);
 
@@ -94,6 +102,7 @@ signals:
     void eqChanged();
     void profilesChanged();
     void saveErrorChanged();
+    void storageErrorChanged();
     void pendingChanged();
     void signalChanged();
     void spectrumChanged();
@@ -111,6 +120,20 @@ private:
 
     enum class PendingKind { None, SelectProfile, NewProfile, Quit };
 
+    void resetToFactoryProfiles();
+    void loadFromStore();
+    QVector<StateStore::FactoryIdentity> factoryIdentities() const;
+    StateStore::StoredState buildSnapshot(const QVector<Profile> &profiles,
+                                          int nextCustomId,
+                                          int activeIndex,
+                                          bool eqEnabled,
+                                          const QVector<double> &gains) const;
+    bool persistSnapshot(const StateStore::StoredState &snapshot, QString *errorOut);
+    void setStorageState(bool blocked, const QString &error);
+    void finishCommittedTransition(QVector<Profile> profiles,
+                                   int nextCustomId,
+                                   int effectiveIndex,
+                                   bool completePending);
     void applyProfileAt(int index);
     void commitBaseline();
     void executePending();
@@ -138,7 +161,10 @@ private:
     int m_activeProfileIndex = -1;
     int m_nextCustomId = 1;
 
+    StateStore m_stateStore;
     QString m_saveError;
+    QString m_storageError;
+    bool m_storageBlocked = false;
     PendingKind m_pendingKind = PendingKind::None;
     int m_pendingProfileIndex = -1;
     bool m_saveDialogCompletesPending = false;

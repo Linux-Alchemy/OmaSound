@@ -43,7 +43,7 @@ ApplicationWindow {
         function onOpenSaveDialog(suggestedName, startBlank) {
             win.saveStartBlank = startBlank;
             nameField.text = suggestedName;
-            saveDialog.open();
+            Qt.callLater(saveDialog.open);
         }
         function onQuitApproved() {
             win.allowClose = true;
@@ -242,6 +242,60 @@ ApplicationWindow {
                     anchors.fill: parent
                     anchors.margins: 28
                     spacing: 20
+
+                    // Storage error banner — completely absent when persistence is healthy.
+                    Rectangle {
+                        id: storageBanner
+                        objectName: "storageBanner"
+                        Layout.fillWidth: true
+                        visible: backend.storageError !== ""
+                        implicitHeight: bannerRow.implicitHeight + 16
+                        radius: theme.radius
+                        color: win.surfaceColor
+                        border.color: theme.colors.red || theme.accent
+                        border.width: 1
+
+                        Rectangle {
+                            width: 3
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.left: parent.left
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            anchors.leftMargin: 4
+                            radius: Math.min(2, theme.radius)
+                            color: theme.colors.red || theme.accent
+                        }
+
+                        RowLayout {
+                            id: bannerRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 12
+                            spacing: 12
+
+                            Label {
+                                objectName: "storageErrorLabel"
+                                Layout.fillWidth: true
+                                text: backend.storageError
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: theme.foreground
+                            }
+
+                            Button {
+                                objectName: "storageActionButton"
+                                text: backend.storageBlocked ? qsTr("Retry") : qsTr("Dismiss")
+                                flat: true
+                                Material.roundedScale: theme.radius
+                                focusPolicy: Qt.NoFocus
+                                onClicked: backend.storageBlocked ? backend.retryLoad() : backend.clearStorageError()
+                            }
+                        }
+                    }
 
                     // Output device & volume strip — always independent of EQ profiles.
                     RowLayout {
@@ -705,7 +759,7 @@ ApplicationWindow {
         }
         onAccepted: {
             if (!backend.saveProfileAs(nameField.text, win.saveStartBlank))
-                saveDialog.open();
+                Qt.callLater(saveDialog.open);
         }
 
         ColumnLayout {
@@ -724,10 +778,7 @@ ApplicationWindow {
                 placeholderText: qsTr("Profile name")
                 Material.roundedScale: theme.radius
                 onTextEdited: backend.clearSaveError()
-                onAccepted: {
-                    if (backend.saveProfileAs(nameField.text, win.saveStartBlank))
-                        saveDialog.close();
-                }
+                onAccepted: saveDialog.accept()
             }
 
             Label {

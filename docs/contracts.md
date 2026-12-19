@@ -1,6 +1,6 @@
 # OmaSound contracts
 
-Status: Native Omarchy C++/Qt Quick fixture build accepted under [ADR 0003](decisions/0003-native-omarchy-app.md) on 2026-12-17. Persistence (`QSaveFile`) and live PipeWire output EQ / FFT spectrum seams are next.
+Status: Native Omarchy C++/Qt Quick fixture build with atomic C++ persistence (`StateStore`) under [ADR 0003](decisions/0003-native-omarchy-app.md). Live PipeWire output EQ and FFT spectrum seams are next (Phase 5R).
 
 ## Window & Desktop Lifecycle
 
@@ -31,6 +31,16 @@ All state exposed to QML is a `Q_PROPERTY ... NOTIFY` (never a stale `Q_INVOKABL
 - `requestSave()` updates a custom profile in place; for immutable factory presets or unnamed edits it opens the Save Profile dialog with a validated unique copy suggestion.
 - Profile names are NFC-normalized and trimmed, 1–64 Unicode code points, no control characters, unique case-insensitively across the library.
 - Dirty profile switch, New Profile, or Quit sets `hasPendingAction` and pauses for `resolvePending("save" | "discard" | "keep")`.
+
+### Atomic Persistence Seam (`src/state_store.{h,cpp}`)
+
+- Persists one version-1 JSON snapshot (`schemaVersion: 1`, `bandSchema: "10-band-v1"`) to `$XDG_STATE_HOME/omasound/state.json` (fallback `~/.local/state/omasound/state.json`).
+- Contains only `nextCustomId`, `customProfiles` (max 256), and committed `effective` (`activeProfileId`, `eqEnabled`, 10 finite `gains` in `[-12.0, +12.0]`). Factory presets stay code-owned; device selection, volume, mute, and unsaved drafts are never persisted.
+- Writes atomically via `QSaveFile` with `setDirectWriteFallback(false)`, owner-only permissions (`0700` dir, `0600` file), `fsync` before `commit()`, and parent-directory `fsync`.
+- Refuses unknown keys, malformed/oversized (> 1 MiB) files, invalid gains/names, dangling `activeProfileId`, symlinks (leaf file or app directory), and non-regular files.
+- First run (file absent) starts neutral/bypassed without creating a file. Corrupt/unreadable state enters a visible blocked state (`storageBlocked == true`, `storageError` non-empty) with `retryLoad()` and refuses all writes so existing disk data is never silently overwritten.
+- Healthy storage shows no banner (`storageError == ""`). Transient write failures keep unsaved drafts and prior disk state intact and surface `storageError` visibly (`clearStorageError()` dismisses when not blocked).
+- Dirty-navigation Save failures: on a factory/neutral profile, `saveDialog` stays open showing `saveError` and retains the pending action so retrying Save completes it once writable; on a custom profile, `resolvePending("save")` clears the modal pending state so the inline `storageBanner` is immediately visible without trapping the user behind a dialog, while keeping `dirty == true` and refusing to navigate or quit.
 
 ### Output Spectrum Analyzer Seam
 

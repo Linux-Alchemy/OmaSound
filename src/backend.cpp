@@ -4,6 +4,10 @@
 #include <algorithm>
 #include <cmath>
 
+static_assert(Backend::kBandCount == StateStore::kBandCount, "Band counts must match StateStore");
+static_assert(Backend::kMinGain == StateStore::kMinGain, "Min gain must match StateStore");
+static_assert(Backend::kMaxGain == StateStore::kMaxGain, "Max gain must match StateStore");
+
 namespace {
 
 bool gainsEqual(const QVector<double> &a, const QVector<double> &b) {
@@ -23,7 +27,7 @@ double clampGain(double gain) {
 
 } // namespace
 
-Backend::Backend(QObject *parent)
+Backend::Backend(const QString &stateFilePath, QObject *parent)
     : QObject(parent),
       m_devices{
           QStringLiteral("Desktop Headphones"),
@@ -38,35 +42,13 @@ Backend::Backend(QObject *parent)
       m_frequenciesHz{31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0},
       m_gains(kBandCount, 0.0),
       m_baselineGains(kBandCount, 0.0),
+      m_stateStore(stateFilePath),
       m_spectrum(kSpectrumBars, 0.0),
       m_spectrumPeaks(kSpectrumBars, 0.0),
       m_peakHoldTicks(kSpectrumBars, 0) {
     m_spectrumTimer.setInterval(33);
     connect(&m_spectrumTimer, &QTimer::timeout, this, &Backend::stepSpectrum);
-    // First-run effective EQ is flat and bypassed; factory presets are synthetic
-    // fixture curves until Phase 5 listening acceptance.
-    m_profiles = {
-        {QStringLiteral("factory-music"),
-         QStringLiteral("Music"),
-         true,
-         true,
-         {2.5, 2.0, 1.0, 0.0, -0.5, 0.0, 1.0, 2.0, 2.5, 2.0}},
-        {QStringLiteral("factory-movies"),
-         QStringLiteral("Movies"),
-         true,
-         true,
-         {3.5, 2.5, 1.0, 0.5, 1.5, 2.0, 1.5, 1.0, 0.5, 0.0}},
-        {QStringLiteral("factory-gaming"),
-         QStringLiteral("Gaming"),
-         true,
-         true,
-         {-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 2.5, 1.5, 0.5}},
-        {QStringLiteral("factory-podcast"),
-         QStringLiteral("Podcast"),
-         true,
-         true,
-         {-4.0, -2.5, -1.0, 1.0, 2.5, 3.0, 2.0, 0.5, -1.0, -2.0}},
-    };
+    loadFromStore();
 }
 
 QVariantList Backend::gains() const {
@@ -158,7 +140,7 @@ void Backend::flattenEq() {
 void Backend::requestSelectProfile(int index) {
     if (index < 0 || index >= m_profiles.size())
         return;
-    if (index == m_activeProfileIndex && !dirty())
+    if (index == m_activeProfileIndex)
         return;
     if (dirty()) {
         m_pendingKind = PendingKind::SelectProfile;
@@ -201,9 +183,15 @@ void Backend::requestSave() {
     // Custom profiles update in place; immutable factory presets and neutral
     // edits ask for a name to save as a custom profile.
     if (m_activeProfileIndex >= 0 && !m_profiles[m_activeProfileIndex].factory) {
-        Profile &profile = m_profiles[m_activeProfileIndex];
-        profile.eqEnabled = m_eqEnabled;
-        profile.gains = m_gains;
+        QVector<Profile> candidate = m_profiles;
+        candidate[m_activeProfileIndex].eqEnabled = m_eqEnabled;
+        candidate[m_activeProfileIndex].gains = m_gains;
+        const StateStore::StoredState snapshot =
+            buildSnapshot(candidate, m_nextCustomId, m_activeProfileIndex, m_eqEnabled, m_gains);
+        QString persistError;
+        if (!persistSnapshot(snapshot, &persistError))
+            return;
+        m_profiles = std::move(candidate);
         commitBaseline();
         emit profilesChanged();
         return;
@@ -232,10 +220,15 @@ bool Backend::saveProfileAs(const QString &rawName, bool startBlank) {
         setSaveError(error);
         return false;
     }
-    clearSaveError();
+    if (m_nextCustomId >= StateStore::kMaxCustomId) {
+        const QString limitError = tr("Could not save state to disk.");
+        setStorageState(false, limitError);
+        setSaveError(limitError);
+        return false;
+    }
 
     Profile created;
-    created.id = QStringLiteral("custom-%1").arg(m_nextCustomId++);
+    created.id = QStringLiteral("custom-%1").arg(m_nextCustomId);
     created.name = normalized;
     created.factory = false;
     if (startBlank) {
@@ -245,17 +238,28 @@ bool Backend::saveProfileAs(const QString &rawName, bool startBlank) {
         created.eqEnabled = m_eqEnabled;
         created.gains = m_gains;
     }
-    m_profiles.append(created);
-    m_activeProfileIndex = int(m_profiles.size()) - 1;
-    m_eqEnabled = created.eqEnabled;
-    m_gains = created.gains;
-    commitBaseline();
-    emit profilesChanged();
 
-    if (m_saveDialogCompletesPending) {
-        m_saveDialogCompletesPending = false;
-        executePending();
+    QVector<Profile> candidate = m_profiles;
+    candidate.append(created);
+    const int createdIndex = int(candidate.size()) - 1;
+    const int candidateNextId = m_nextCustomId + 1;
+
+    const bool switchAfterSave = m_saveDialogCompletesPending && m_pendingKind == PendingKind::SelectProfile
+                              && m_pendingProfileIndex >= 0 && m_pendingProfileIndex < candidate.size();
+    const int effectiveIndex = switchAfterSave ? m_pendingProfileIndex : createdIndex;
+    const StateStore::StoredState snapshot = buildSnapshot(candidate,
+                                                           candidateNextId,
+                                                           effectiveIndex,
+                                                           candidate[effectiveIndex].eqEnabled,
+                                                           candidate[effectiveIndex].gains);
+    QString persistError;
+    if (!persistSnapshot(snapshot, &persistError)) {
+        setSaveError(persistError);
+        return false;
     }
+
+    clearSaveError();
+    finishCommittedTransition(std::move(candidate), candidateNextId, effectiveIndex, m_saveDialogCompletesPending);
     return true;
 }
 
@@ -285,12 +289,25 @@ void Backend::resolvePending(const QString &choice) {
 
     if (choice == QLatin1String("save")) {
         if (m_activeProfileIndex >= 0 && !m_profiles[m_activeProfileIndex].factory) {
-            Profile &profile = m_profiles[m_activeProfileIndex];
-            profile.eqEnabled = m_eqEnabled;
-            profile.gains = m_gains;
-            commitBaseline();
-            emit profilesChanged();
-            executePending();
+            QVector<Profile> candidate = m_profiles;
+            candidate[m_activeProfileIndex].eqEnabled = m_eqEnabled;
+            candidate[m_activeProfileIndex].gains = m_gains;
+
+            const bool switchAfterSave = m_pendingKind == PendingKind::SelectProfile
+                                      && m_pendingProfileIndex >= 0 && m_pendingProfileIndex < candidate.size();
+            const int effectiveIndex = switchAfterSave ? m_pendingProfileIndex : m_activeProfileIndex;
+            const StateStore::StoredState snapshot = buildSnapshot(candidate,
+                                                                   m_nextCustomId,
+                                                                   effectiveIndex,
+                                                                   candidate[effectiveIndex].eqEnabled,
+                                                                   candidate[effectiveIndex].gains);
+            QString persistError;
+            if (!persistSnapshot(snapshot, &persistError)) {
+                clearPending();
+                return;
+            }
+
+            finishCommittedTransition(std::move(candidate), m_nextCustomId, effectiveIndex, true);
             return;
         }
         // Factory or unnamed curve needs a custom name before continuing.
@@ -304,6 +321,18 @@ void Backend::resolvePending(const QString &choice) {
 
 void Backend::clearSaveError() {
     setSaveError(QString());
+}
+
+void Backend::clearStorageError() {
+    if (m_storageBlocked)
+        return;
+    setStorageState(false, QString());
+}
+
+void Backend::retryLoad() {
+    clearPending();
+    clearSaveError();
+    loadFromStore();
 }
 
 QVariantList Backend::spectrum() const {
@@ -391,9 +420,159 @@ void Backend::stepSpectrum() {
     emit spectrumChanged();
 }
 
+void Backend::resetToFactoryProfiles() {
+    // Factory presets are synthetic fixture curves until Phase 6 listening acceptance.
+    m_profiles = {
+        {QStringLiteral("factory-music"),
+         QStringLiteral("Music"),
+         true,
+         true,
+         {2.5, 2.0, 1.0, 0.0, -0.5, 0.0, 1.0, 2.0, 2.5, 2.0}},
+        {QStringLiteral("factory-movies"),
+         QStringLiteral("Movies"),
+         true,
+         true,
+         {3.5, 2.5, 1.0, 0.5, 1.5, 2.0, 1.5, 1.0, 0.5, 0.0}},
+        {QStringLiteral("factory-gaming"),
+         QStringLiteral("Gaming"),
+         true,
+         true,
+         {-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 2.5, 1.5, 0.5}},
+        {QStringLiteral("factory-podcast"),
+         QStringLiteral("Podcast"),
+         true,
+         true,
+         {-4.0, -2.5, -1.0, 1.0, 2.5, 3.0, 2.0, 0.5, -1.0, -2.0}},
+    };
+}
+
+void Backend::loadFromStore() {
+    resetToFactoryProfiles();
+    m_nextCustomId = 1;
+    m_activeProfileIndex = -1;
+    m_eqEnabled = false;
+    m_gains = QVector<double>(kBandCount, 0.0);
+
+    const StateStore::LoadResult result = m_stateStore.load(factoryIdentities());
+    if (result.status == StateStore::LoadStatus::Missing) {
+        setStorageState(false, QString());
+        commitBaseline();
+        emit profilesChanged();
+        return;
+    }
+    if (result.status == StateStore::LoadStatus::Error) {
+        setStorageState(true, result.error);
+        commitBaseline();
+        emit profilesChanged();
+        return;
+    }
+
+    m_nextCustomId = result.state.nextCustomId;
+    for (const auto &stored : result.state.customProfiles) {
+        m_profiles.append({stored.id, stored.name, false, stored.eqEnabled, stored.gains});
+    }
+    if (!result.state.activeProfileId.isEmpty()) {
+        for (int i = 0; i < m_profiles.size(); ++i) {
+            if (m_profiles[i].id == result.state.activeProfileId) {
+                m_activeProfileIndex = i;
+                break;
+            }
+        }
+    }
+    m_eqEnabled = result.state.eqEnabled;
+    m_gains = result.state.gains;
+    setStorageState(false, QString());
+    commitBaseline();
+    emit profilesChanged();
+}
+
+QVector<StateStore::FactoryIdentity> Backend::factoryIdentities() const {
+    QVector<StateStore::FactoryIdentity> result;
+    for (const Profile &profile : m_profiles) {
+        if (profile.factory)
+            result.append({profile.id, profile.name});
+    }
+    return result;
+}
+
+StateStore::StoredState Backend::buildSnapshot(const QVector<Profile> &profiles,
+                                               int nextCustomId,
+                                               int activeIndex,
+                                               bool eqEnabled,
+                                               const QVector<double> &gains) const {
+    StateStore::StoredState state;
+    state.nextCustomId = nextCustomId;
+    for (const Profile &profile : profiles) {
+        if (!profile.factory)
+            state.customProfiles.append({profile.id, profile.name, profile.eqEnabled, profile.gains});
+    }
+    if (activeIndex >= 0 && activeIndex < profiles.size())
+        state.activeProfileId = profiles[activeIndex].id;
+    state.eqEnabled = eqEnabled;
+    state.gains = gains;
+    return state;
+}
+
+bool Backend::persistSnapshot(const StateStore::StoredState &snapshot, QString *errorOut) {
+    if (m_storageBlocked) {
+        if (errorOut)
+            *errorOut = m_storageError;
+        return false;
+    }
+    const StateStore::SaveResult saved = m_stateStore.save(snapshot, factoryIdentities());
+    if (!saved.ok) {
+        setStorageState(false, saved.error);
+        if (errorOut)
+            *errorOut = saved.error;
+        return false;
+    }
+    setStorageState(false, QString());
+    return true;
+}
+
+void Backend::finishCommittedTransition(QVector<Profile> profiles,
+                                        int nextCustomId,
+                                        int effectiveIndex,
+                                        bool completePending) {
+    m_profiles = std::move(profiles);
+    m_nextCustomId = nextCustomId;
+    const PendingKind kind = completePending ? m_pendingKind : PendingKind::None;
+    if (completePending)
+        clearPending();
+
+    m_activeProfileIndex = effectiveIndex;
+    m_eqEnabled = m_profiles[effectiveIndex].eqEnabled;
+    m_gains = m_profiles[effectiveIndex].gains;
+    commitBaseline();
+    emit profilesChanged();
+
+    if (kind == PendingKind::NewProfile) {
+        clearSaveError();
+        emit openSaveDialog(QString(), true);
+    } else if (kind == PendingKind::Quit) {
+        emit quitApproved();
+    }
+}
+
+void Backend::setStorageState(bool blocked, const QString &error) {
+    if (m_storageBlocked == blocked && m_storageError == error)
+        return;
+    m_storageBlocked = blocked;
+    m_storageError = error;
+    emit storageErrorChanged();
+}
+
 void Backend::applyProfileAt(int index) {
-    m_activeProfileIndex = index;
+    if (index == m_activeProfileIndex && !dirty())
+        return;
     const Profile &profile = m_profiles[index];
+    const StateStore::StoredState snapshot =
+        buildSnapshot(m_profiles, m_nextCustomId, index, profile.eqEnabled, profile.gains);
+    QString persistError;
+    if (!persistSnapshot(snapshot, &persistError))
+        return;
+
+    m_activeProfileIndex = index;
     m_eqEnabled = profile.eqEnabled;
     m_gains = profile.gains;
     commitBaseline();
@@ -438,29 +617,12 @@ void Backend::setSaveError(const QString &error) {
 }
 
 QString Backend::normalizeName(const QString &raw) const {
-    return raw.normalized(QString::NormalizationForm_C).trimmed();
+    return StateStore::normalizeName(raw);
 }
 
 bool Backend::validateName(const QString &normalized, const QString &ignoreId, QString *error) const {
-    if (normalized.isEmpty()) {
-        *error = tr("Enter a profile name.");
+    if (!StateStore::validateName(normalized, error))
         return false;
-    }
-    int codePoints = 0;
-    for (int i = 0; i < normalized.size(); ++i) {
-        const QChar ch = normalized[i];
-        if (ch.category() == QChar::Other_Control) {
-            *error = tr("Profile names cannot include control characters.");
-            return false;
-        }
-        if (ch.isHighSurrogate() && i + 1 < normalized.size() && normalized[i + 1].isLowSurrogate())
-            ++i;
-        ++codePoints;
-    }
-    if (codePoints > 64) {
-        *error = tr("Profile names must be 64 characters or fewer.");
-        return false;
-    }
     const QString lowered = normalized.toCaseFolded();
     for (const Profile &existing : m_profiles) {
         if (existing.id == ignoreId)
