@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "state_store.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -32,7 +33,10 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    Backend backend;
+    const QString statePath = qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
+                            ? StateStore::defaultPath()
+                            : QString();
+    Backend backend(statePath);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
